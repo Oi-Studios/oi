@@ -119,6 +119,9 @@
   // Whether a card in use is safe to format: green only after two copies, the field rule (Nick,
   // 2026-11-26); amber after one; red for none, except to its holder, who knows.
   function copyWarning(c, me) {
+    // A copy Oi Connect couldn't verify (Matt's card loop, 2026-11-30): red to everyone, holder too,
+    // whatever else the card shows, until a good copy comes in or the holder sets it Ready.
+    if (/^Copy failed/.test(c.note || '')) return { level: 'unsafe', text: c.note };
     var out = c.status === 'Checked Out' || c.status === 'Transferred';
     // Checked out but not used: Oi Connect found nothing shot since, and the earlier footage copied.
     if (out && /^Not used/.test(c.done || '')) return { level: 'safe', text: 'Not used: nothing new on it since it was checked out, and its earlier footage is already copied. Safe to format.' };
@@ -130,8 +133,17 @@
   }
 
   // The state a card is already in: its button is greyed out on the card's own page (Nick, 2026-11-25).
-  function isCurrent(c, status) {
-    return !!c && !!c.status && c.status === status;
+  // Checked Out stays live on someone else's card for whoever is chosen, so they can take it on
+  // (Matt's card loop, 2026-11-30).
+  function isCurrent(c, status, who) {
+    if (!c || !c.status || c.status !== status) return false;
+    return status !== 'Checked Out' || !who || c.by === who;
+  }
+
+  // The job a card that is out is out for: offered first in the job list on its page, so checking it
+  // out in your name hands it on with its job and copies (Matt's card loop, 2026-11-30).
+  function heldJob(c) {
+    return c && (c.status === 'Checked Out' || c.status === 'Transferred') && c.event ? c.event : '';
   }
 
   function tickedCodes() {
@@ -142,15 +154,16 @@
     return t.length ? t.length + ' ticked: ' + t.join(', ') : 'Tick the items above, then choose your name and a button.';
   }
 
-  function logPanel(title) {
-    var me = remembered('oiName');
+  function logPanel(title, c) {
+    var me = remembered('oiName'), held = heldJob(c);
     var h = '<h2 id="log">' + esc(title) + (DRY ? ' (test, nothing is saved)' : '') + '</h2>';
     if (!code) h += '<p class="picked" id="picked">' + esc(pickedText()) + '</p>';
     h += '<label for="who">Who are you?</label><select id="who"><option value="">Choose your name</option>';
     (data.names || []).forEach(function (n) { h += '<option' + (n === me ? ' selected' : '') + '>' + esc(n) + '</option>'; });
     h += '</select>';
     h += '<label for="job">Job, when checking out</label><select id="job"><option value="">Choose the job</option>';
-    (data.jobs || []).forEach(function (j) { h += '<option>' + esc(j) + '</option>'; });
+    if (held) h += '<option value="' + esc(held) + '" selected>Same job, to hand it on: ' + esc(held) + '</option>';
+    (data.jobs || []).forEach(function (j) { if (j !== held) h += '<option>' + esc(j) + '</option>'; });
     h += '<option>Personal</option><option>Customer</option><option value="__other">Another job, type it</option></select>';
     h += '<input type="text" id="customer" placeholder="Customer name" style="display:none;margin-top:8px">';
     h += '<input type="text" id="otherjob" placeholder="Job name" style="display:none;margin-top:8px">';
@@ -168,7 +181,7 @@
     h += '<div class="status ' + cls(c.status) + '">' + esc(c.status || 'No status yet') + '</div>';
     var warning = copyWarning(c, remembered('oiName'));
     if (warning) h += '<div class="copy ' + warning.level + '">' + esc(warning.text) + '</div>';
-    if (c.note) h += '<div class="note">' + esc(c.note) + '</div>';
+    if (c.note && !(warning && warning.text === c.note)) h += '<div class="note">' + esc(c.note) + '</div>';
     if (c.by || c.event || c.at || c.transferredBy) {
       h += '<dl>';
       if (c.by) h += '<dt>' + (c.status === 'Checked Out' ? 'With' : 'Last with') + '</dt><dd>' + esc(c.by) + '</dd>';
@@ -177,7 +190,7 @@
       if (c.transferredBy) h += '<dt>Transferred by</dt><dd>' + esc(c.transferredBy) + (c.transferredAt ? ', ' + esc(c.transferredAt) : '') + '</dd>';
       h += '</dl>';
     }
-    return h + logPanel('Log ' + c.code);
+    return h + logPanel('Log ' + c.code, c);
   }
 
   function listView() {
@@ -234,8 +247,11 @@
       });
     });
     job.addEventListener('change', boxes);
+    // Who is chosen decides whether Checked Out is live on someone else's card: redraw on a change.
+    var who = document.getElementById('who');
+    if (code) who.addEventListener('change', render);
     Array.prototype.forEach.call(document.querySelectorAll('.actions button'), function (b) {
-      b.disabled = sending || (!!code && isCurrent(data.cards[0], b.getAttribute('data-status')));
+      b.disabled = sending || (!!code && isCurrent(data.cards[0], b.getAttribute('data-status'), who.value));
       b.addEventListener('click', function () { logIt(b.getAttribute('data-status')); });
     });
   }
