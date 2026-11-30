@@ -124,7 +124,12 @@
     if (/^Copy failed/.test(c.note || '')) return { level: 'unsafe', text: c.note };
     var out = c.status === 'Checked Out' || c.status === 'Transferred';
     // Checked out but not used: Oi Connect found nothing shot since, and the earlier footage copied.
-    if (out && /^Not used/.test(c.done || '')) return { level: 'safe', text: 'Not used: nothing new on it since it was checked out, and its earlier footage is already copied. Safe to format.' };
+    // True as of Oi Connect's check, so the page says when that was.
+    if (out && /^Not used/.test(c.done || '')) {
+      var checked = (c.done.match(/checked (\d{4}-\d\d-\d\d[ T]\d\d:\d\d)/) || [])[1];
+      return { level: 'safe', text: 'Not used: nothing new on it since it was checked out, and its earlier footage is already copied. Safe to format' +
+        (checked ? ' unless it has been shot on since Oi Connect checked it, ' + checked.replace('T', ' ') + '.' : '.') };
+    }
     if (out && c.done) return { level: 'safe', text: 'Copied twice: ' + (c.copy ? c.copy + ', and again ' : '') + c.done + '. Safe to format.' };
     if (out && c.copy) return { level: 'once', text: 'Copied once: ' + c.copy + '. Second copy still to make: don\'t format it yet.' };
     if (c.status !== 'Checked Out') return null;
