@@ -34,6 +34,10 @@
   .actions button.a-out { background: #b71c1c; color: #fff; }
   .actions button.a-moved { background: #ef6c00; color: #fff; }
   .actions button.a-ready { background: #1b5e20; color: #fff; }
+  .actions button.a-keep { background: #1f3864; color: #fff; }
+  .actions button.a-anyway { background: #fff; color: #b71c1c; border: 2px solid #b71c1c; }
+  .confirm { margin-top: 18px; padding: 14px 16px; border-radius: 10px; background: #f4cccc; color: #8e1414; }
+  .confirm p { margin: 0 0 8px; }
   .actions button:disabled { background: #c4c4c4; color: #f4f4f4; cursor: default; }
   .answer { margin: 18px 0 0; padding: 14px 16px; border-radius: 10px; font-size: 18px; }
   .answer.good { background: #d9ead3; color: #1b5e20; }
@@ -80,6 +84,7 @@
 
   var data = null, answer = null, sending = false;
   var ticked = {};  // the list's ticked cards, by code
+  var confirming = null;  // the warnings shown before a Ready, until it is answered
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (ch) {
@@ -137,6 +142,18 @@
     return { level: 'unsafe', text: 'Not copied yet: ' + (c.event || 'the footage') + ' may be only on this card. Don\'t format it.' };
   }
 
+  // The final warning before Ready (Nick, 2026-12-01): setting a card Ready takes its copy record
+  // and warnings off its page, so a card in use without two copies is said first. It warns, never
+  // blocks. Not for a card someone else holds, which the script refuses.
+  function readyRisk(c, who) {
+    if (!c || (c.status !== 'Checked Out' && c.status !== 'Transferred')) return null;
+    if (c.status === 'Checked Out' && c.by && c.by !== who) return null;
+    if (/^Copy failed/.test(c.note || '')) return c.code + ': a copy failed, and its footage may be only on the card.';
+    if (c.done) return null;
+    if (c.copy) return c.code + ' has only one copy.';
+    return c.code + ' has no copy recorded.';
+  }
+
   // The state a card is already in: its button is greyed out on the card's own page (Nick, 2026-11-25).
   // Checked Out stays live on someone else's card for whoever is chosen, so they can take it on
   // (Matt's card loop, 2026-11-30).
@@ -172,8 +189,13 @@
     h += '<option>Personal</option><option>Customer</option><option value="__other">Another job, type it</option></select>';
     h += '<input type="text" id="customer" placeholder="Customer name" style="display:none;margin-top:8px">';
     h += '<input type="text" id="otherjob" placeholder="Job name" style="display:none;margin-top:8px">';
-    h += '<div class="actions">' +
-      '<button class="a-out" data-status="Checked Out">Checked Out</button>' +
+    if (confirming) {
+      h += '<div class="confirm">' + confirming.map(function (r) { return '<p><b>' + esc(r) + '</b></p>'; }).join('') +
+        '<p>Setting Ready removes the warning. Don\'t format until there are two copies.</p>' +
+        '<div class="actions"><button class="a-keep" id="keep">Keep as is</button>' +
+        '<button class="a-anyway" id="anyway">Set Ready anyway</button></div></div>';
+    } else h += '<div class="actions">' +
+      '<button class="a-out" data-status="Checked Out">Check Out</button>' +
       '<button class="a-moved" data-status="Transferred">Transferred</button>' +
       '<button class="a-ready" data-status="Ready">Ready</button></div>';
     if (answer) h += '<div class="answer ' + (answer.wait ? 'wait' : answer.good ? 'good' : 'bad') + '">' + esc(answer.text) + '</div>';
@@ -248,20 +270,35 @@
     Array.prototype.forEach.call(document.querySelectorAll('.tick input'), function (box) {
       box.addEventListener('change', function () {
         ticked[box.getAttribute('data-code')] = box.checked;
+        // Other cards ticked: the warnings no longer stand.
+        if (confirming) return keepAsIs();
         document.getElementById('picked').textContent = pickedText();
       });
     });
     job.addEventListener('change', boxes);
     // Who is chosen decides whether Checked Out is live on someone else's card: redraw on a change.
     var who = document.getElementById('who');
-    if (code) who.addEventListener('change', render);
-    Array.prototype.forEach.call(document.querySelectorAll('.actions button'), function (b) {
+    if (code || confirming) who.addEventListener('change', keepAsIs);
+    if (confirming) {
+      document.getElementById('keep').addEventListener('click', keepAsIs);
+      var anyway = document.getElementById('anyway');
+      anyway.disabled = sending;
+      anyway.addEventListener('click', function () { logIt('Ready', true); });
+    }
+    Array.prototype.forEach.call(document.querySelectorAll('.actions button[data-status]'), function (b) {
       b.disabled = sending || (!!code && isCurrent(data.cards[0], b.getAttribute('data-status'), who.value));
       b.addEventListener('click', function () { logIt(b.getAttribute('data-status')); });
     });
   }
 
-  function logIt(status) {
+  function keepAsIs() {
+    confirming = null;
+    render();
+  }
+
+  // `sure`: Set Ready anyway, after the warning.
+  function logIt(status, sure) {
+    confirming = null;
     var cards = code ? [code] : tickedCodes();
     var who = document.getElementById('who').value;
     var choice = document.getElementById('job').value;
@@ -277,6 +314,15 @@
       return render();
     }
     remember('oiName', who);
+    if (status === 'Ready' && !sure) {
+      var risks = data.cards.filter(function (c) { return cards.indexOf(c.code) >= 0; })
+        .map(function (c) { return readyRisk(c, who); }).filter(function (r) { return r; });
+      if (risks.length) {
+        confirming = risks;
+        answer = null;
+        return render();
+      }
+    }
     sending = true; answer = { wait: true, text: 'Logging ' + cards.join(', ') + '. Wait for the answer here.' }; render();
     var body = { action: 'log', token: PAGE_KEY, name: who, cards: cards, status: status, job: job, dry_run: DRY };
     fetch(DATA, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), credentials: 'omit' })
